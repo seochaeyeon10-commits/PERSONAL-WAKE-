@@ -46,10 +46,19 @@ epoch_mad_multiplier = EPOCH_MAD_MULTIPLIER
 # Constants
 # ============================================================
 
-DATA_OFFSET = 16388
+# DAT 구조 (2026-12-13 수정)
+# - 헤더 16384바이트 뒤에 1초 단위 record가 이어짐
+# - record 하나 = 32채널 x 256샘플 x 2바이트(int16) = 16384바이트
+# - record 안에서는 채널별로 256샘플씩 연속 저장 (CH01 256개 -> CH02 256개 -> ...)
+# - CH03, CH04는 기록되지 않는 빈 채널이라 분석에서 제외
+DATA_OFFSET = 16384
 CHANNELS = 32
+RECORD_SAMPLES = 256
 BYTES_PER_SAMPLE = 2
 DTYPE = "<i2"
+EMPTY_CHANNELS = (2, 3)  # 0부터 센 번호: CH03, CH04
+USED_CHANNEL_NUMBERS = [c + 1 for c in range(CHANNELS) if c not in EMPTY_CHANNELS]
+N_USED_CHANNELS = len(USED_CHANNEL_NUMBERS)
 
 FACTORS = [
     "박하사탕 먹기",
@@ -78,22 +87,23 @@ def read_dat(uploaded_file):
     if len(raw) <= DATA_OFFSET:
         return None, "파일 크기가 너무 작습니다."
 
-    data_bytes = raw[DATA_OFFSET:]
-    frame_bytes = CHANNELS * BYTES_PER_SAMPLE
-    samples_per_channel = len(data_bytes) // frame_bytes
+    record_bytes = CHANNELS * RECORD_SAMPLES * BYTES_PER_SAMPLE
+    n_records = (len(raw) - DATA_OFFSET) // record_bytes
 
-    if samples_per_channel <= 0:
-        return None, "유효한 EEG sample을 찾지 못했습니다."
-
-    usable_bytes = samples_per_channel * frame_bytes
+    if n_records <= 0:
+        return None, "유효한 EEG record를 찾지 못했습니다."
 
     try:
-        eeg = np.frombuffer(
-            data_bytes[:usable_bytes],
+        blocks = np.frombuffer(
+            raw[DATA_OFFSET:DATA_OFFSET + n_records * record_bytes],
             dtype=DTYPE
-        ).reshape(samples_per_channel, CHANNELS).T
+        ).reshape(n_records, CHANNELS, RECORD_SAMPLES)
+        # (record, 채널, 샘플) -> (채널, 전체 샘플)
+        eeg = blocks.transpose(1, 0, 2).reshape(CHANNELS, -1)
     except Exception as exc:
         return None, f"DAT 구조를 읽지 못했습니다: {exc}"
+
+    eeg = np.delete(eeg, EMPTY_CHANNELS, axis=0)
 
     return eeg.astype(np.float64), None
 
@@ -136,9 +146,9 @@ def analyze_eeg(eeg, fs, epoch_sec):
     if fs / 2.0 <= 30:
         raise ValueError("Sampling Rate가 너무 낮습니다.")
 
-    if eeg.shape[0] != CHANNELS:
+    if eeg.shape[0] != N_USED_CHANNELS:
         raise ValueError(
-            f"채널 수가 {CHANNELS}개가 아닙니다. 현재 {eeg.shape[0]}개입니다."
+            f"채널 수가 {N_USED_CHANNELS}개가 아닙니다. 현재 {eeg.shape[0]}개입니다."
         )
 
     sos = butter(
@@ -243,8 +253,8 @@ def analyze_eeg(eeg, fs, epoch_sec):
             "Flat Channels": flat_channels,
         }
 
-        for ch in range(CHANNELS):
-            row[f"CH{ch + 1:02d} SD"] = float(channel_sd[ch])
+        for idx, ch_no in enumerate(USED_CHANNEL_NUMBERS):
+            row[f"CH{ch_no:02d} SD"] = float(channel_sd[idx])
 
         rows.append(row)
 
