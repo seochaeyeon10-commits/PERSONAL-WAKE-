@@ -1,4 +1,5 @@
 import re
+import unicodedata
 import numpy as np
 import pandas as pd
 import streamlit as st
@@ -398,7 +399,8 @@ FILE_ALIASES = {
 
 
 def normalize_filename(name):
-    path_text = str(name).replace("\\", "/").lower()
+    # 맥에서 올린 한글 파일명은 자모가 분리된 형태(NFD)라서 합친 형태(NFC)로 바꿔서 비교
+    path_text = unicodedata.normalize("NFC", str(name)).replace("\\", "/").lower()
     path_text = re.sub(r"\.dat$", "", path_text)
     return re.sub(
         r"[\s\-_.()\[\]{}/]+",
@@ -409,7 +411,7 @@ def normalize_filename(name):
 
 def filename_match_score(filename, target):
     normalized = normalize_filename(filename)
-    raw_path = str(filename).replace("\\", "/")
+    raw_path = unicodedata.normalize("NFC", str(filename)).replace("\\", "/")
     parts = [p for p in raw_path.split("/") if p]
     parent = parts[-2].lower() if len(parts) >= 2 else ""
     parent_n = re.sub(
